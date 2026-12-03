@@ -3,6 +3,7 @@ import * as SecureStore from "expo-secure-store";
 import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import {
+  Alert,
   ActivityIndicator,
   Platform,
   SafeAreaView,
@@ -15,6 +16,8 @@ import {
   View,
 } from "react-native";
 import { SvgXml } from "react-native-svg";
+import * as DocumentPicker from "expo-document-picker";
+import * as Sharing from "expo-sharing";
 import {
   startTelegramClient,
   submitTelegramCode,
@@ -22,6 +25,8 @@ import {
   submitTelegramPhone,
   subscribeToTelegramAuthorization,
 } from "@/services/telegram";
+import { deleteVaultFile, downloadVaultFile, ensureVault, listVaultFiles, uploadVaultFile, type VaultFile } from "@/services/telegram-vault";
+import { isValidRecoveryCode } from "@/services/vault-crypto";
 
 const CODE_KEY = "televault.recovery-code.v1";
 const API_ID_KEY = "televault.telegram.api-id";
@@ -39,7 +44,7 @@ const STABLE_TELEGRAM_STATES = new Set([
   "authorizationStateReady",
 ]);
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-type Screen = "welcome" | "create" | "restore" | "home" | "telegram" | "locked";
+type Screen = "welcome" | "create" | "restore" | "home" | "files" | "telegram" | "locked";
 
 async function clearTelegramStartGuard() {
   await Promise.all([
@@ -101,6 +106,9 @@ export default function HomeScreen() {
   const [telegramStarted, setTelegramStarted] = useState(false);
   const [telegramConnected, setTelegramConnected] = useState(false);
   const [error, setError] = useState("");
+  const [files, setFiles] = useState<VaultFile[]>([]);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [pendingVaultAction, setPendingVaultAction] = useState<{ kind: "create" | "restore"; code: string } | null>(null);
 
   useEffect(() => {
     if (!code) return;
@@ -128,13 +136,44 @@ export default function HomeScreen() {
         setTelegramConnected(connected);
         if (connected) {
           setError("");
-          setScreen("welcome");
+          const pending = pendingVaultAction;
+          setPendingVaultAction(null);
+          const codeToUse = pending?.code ?? code;
+          if (pending || codeToUse) {
+            setBusy(true);
+            void (async () => {
+              try {
+                if (pending?.kind === "create") await ensureVault(codeToUse);
+                const loadedFiles = await listVaultFiles(codeToUse);
+                await saveSecret(CODE_KEY, codeToUse);
+                setCode(codeToUse);
+                setFiles(loadedFiles);
+                setScreen("home");
+              } catch (e) {
+                setError(errorMessage(e, "Impossible d’ouvrir le coffre Telegram."));
+                setScreen(pending?.kind === "restore" ? "restore" : "welcome");
+              } finally {
+                setBusy(false);
+              }
+            })();
+          } else {
+            setScreen("welcome");
+          }
         }
       });
     } catch {
       // The native module is absent in Expo Web/Go; native builds register it through autolinking.
       return undefined;
     }
+  }, [code, pendingVaultAction]);
+
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    let cancelled = false;
+    void SecureStore.getItemAsync(CODE_KEY).then((stored) => {
+      if (!cancelled && stored && isValidRecoveryCode(stored)) setScreen("locked");
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -206,16 +245,19 @@ export default function HomeScreen() {
 
   const enterWithCode = () => {
     const normalized = normalizeCode(inputCode);
-    if (normalized.length !== 32) {
+    if (!isValidRecoveryCode(normalized)) {
       setError("Vérifie le format de ton code privé.");
       return;
     }
-    setError(
-      telegramConnected
-        ? "La recherche chiffrée des disques Telegram n’est pas encore intégrée. Aucun disque n’a été déverrouillé."
-        : "La restauration nécessite ton compte Telegram. Connecte-le d’abord ; la recherche distante du disque reste en cours de développement.",
-    );
-    if (!telegramConnected) setScreen("telegram");
+    setError("");
+    setPendingVaultAction({ kind: "restore", code: normalized });
+    if (telegramConnected) {
+      setBusy(true);
+      void listVaultFiles(normalized).then(async (loaded) => {
+        await saveSecret(CODE_KEY, normalized);
+        setCode(normalized); setFiles(loaded); setInputCode(""); setScreen("home");
+      }).catch((e) => setError(errorMessage(e, "Impossible de restaurer le coffre."))).finally(() => { setPendingVaultAction(null); setBusy(false); });
+    } else setScreen("telegram");
   };
 
   const unlockLocalCode = async () => {
@@ -227,14 +269,14 @@ export default function HomeScreen() {
     setBusy(true);
     setError("");
     try {
-      const stored = await SecureStore.getItemAsync(CODE_KEY);
-      if (!stored || stored !== normalized) {
-        setError("Code introuvable. Vérifie ton code.");
+      if (!telegramConnected) {
+        setPendingVaultAction({ kind: "restore", code: normalized });
+        setScreen("telegram");
         return;
       }
-      setCode(stored);
-      setInputCode("");
-      setScreen("home");
+      const loaded = await listVaultFiles(normalized);
+      await saveSecret(CODE_KEY, normalized);
+      setFiles(loaded); setCode(normalized); setInputCode(""); setScreen("home");
     } catch {
       setError("Impossible de vérifier le code sur cet appareil.");
     } finally {
@@ -244,15 +286,66 @@ export default function HomeScreen() {
 
   const confirmCreate = async () => {
     if (!saved) return;
-    setBusy(true);
     setError("");
+    const normalized = normalizeCode(code);
+    setPendingVaultAction({ kind: "create", code: normalized });
+    if (telegramConnected) {
+      setBusy(true);
+      void ensureVault(normalized).then(async () => {
+        await saveSecret(CODE_KEY, normalized); setCode(normalized); setFiles(await listVaultFiles(normalized)); setScreen("home");
+      }).catch((e) => setError(errorMessage(e, "Impossible de créer le coffre."))).finally(() => { setPendingVaultAction(null); setBusy(false); });
+    } else setScreen("telegram");
+  };
+
+  const pickAndUpload = async () => {
+    if (!code) return;
     try {
-      await saveSecret(CODE_KEY, normalizeCode(code));
-      setScreen("home");
-    } catch (e) {
-      setError(errorMessage(e, "Stockage sécurisé indisponible."));
-    } finally {
-      setBusy(false);
+      const result = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true, multiple: true });
+      if (result.canceled) return;
+      setBusy(true); setError("");
+      for (const asset of result.assets) {
+        setUploadProgress(0);
+        await uploadVaultFile(code, asset.uri, asset.name, asset.mimeType ?? "application/octet-stream", setUploadProgress);
+      }
+      setFiles(await listVaultFiles(code));
+    } catch (e) { setError(errorMessage(e, "Échec du transfert.")); }
+    finally { setBusy(false); setUploadProgress(null); }
+  };
+
+  const refreshFiles = async () => {
+    if (!code) return;
+    setBusy(true); setError("");
+    try { setFiles(await listVaultFiles(code)); }
+    catch (e) { setError(errorMessage(e, "Impossible de lire les fichiers.")); }
+    finally { setBusy(false); }
+  };
+
+  const restoreFile = async (entry: VaultFile) => {
+    if (!code) return;
+    setBusy(true); setError("");
+    try {
+      const uri = await downloadVaultFile(code, entry);
+      if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri, { mimeType: entry.mimeType, dialogTitle: entry.name });
+      else setError("Fichier restauré dans le stockage de l’application, mais le partage n’est pas disponible.");
+    } catch (e) { setError(errorMessage(e, "Impossible de restaurer le fichier.")); }
+    finally { setBusy(false); }
+  };
+
+  const removeFile = async (entry: VaultFile) => {
+    if (!code) return;
+    const performDelete = async () => {
+      setBusy(true); setError("");
+      try { await deleteVaultFile(code, entry); setFiles(await listVaultFiles(code)); }
+      catch (e) { setError(errorMessage(e, "Impossible de supprimer le fichier.")); }
+      finally { setBusy(false); }
+    };
+    if (Platform.OS === "web") {
+      if (typeof window !== "undefined" && window.confirm(`Supprimer « ${entry.name} » du coffre ?`)) await performDelete();
+    } else {
+      Alert.alert("Supprimer le fichier ?", `« ${entry.name} » sera retiré du coffre.`, [
+        { text: "Annuler", style: "cancel" },
+        { text: "Supprimer", style: "destructive", onPress: () => void performDelete() },
+      ]);
     }
   };
 
@@ -364,7 +457,7 @@ export default function HomeScreen() {
         {screen === "create" && <>
           <Text style={styles.eyebrow}>GARDE CE CODE EN SÉCURITÉ</Text>
           <Text style={styles.title}>Ton code privé est prêt.</Text>
-          <Text style={styles.body}>Ce code est la clé de récupération. Si tu le perds, l’accès au disque sera impossible. La sauvegarde distante des fichiers n’est pas encore activée.</Text>
+          <Text style={styles.body}>Ce code est la clé de récupération. Si tu le perds, l’accès sera impossible. Les fichiers seront chiffrés avant leur envoi vers tes messages enregistrés Telegram.</Text>
           <View style={styles.codeCard}><Text selectable style={styles.code}>{code.match(/.{1,4}/g)?.join("-")}</Text></View>
           {qrXml ? <View style={styles.qrBox}><SvgXml xml={qrXml} width={148} height={148} /></View> : null}
           {button("Partager mon code", shareCode, true)}
@@ -384,12 +477,24 @@ export default function HomeScreen() {
         </>}
         {screen === "home" && <>
           <Text style={styles.eyebrow}>DISQUE PRIVÉ</Text><Text style={styles.title}>Ton espace est prêt.</Text>
-          <Text style={styles.body}>{telegramConnected ? "Telegram est connecté. Les transferts et la recherche distante ne sont pas encore activés." : "Connecte ton compte Telegram pour préparer la synchronisation de tes fichiers."}</Text>
-          {button("Envoyer un fichier", () => setError("Le transfert chiffré n’est pas encore disponible."), false, true)}
-          {button("Voir mes fichiers", () => setError("L’index distant n’est pas encore disponible."), true, true)}
+          <Text style={styles.body}>{telegramConnected ? `Telegram est connecté. ${files.length} fichier${files.length === 1 ? "" : "s"} dans ce coffre.` : "Connecte le compte Telegram associé au coffre pour accéder à tes fichiers."}</Text>
+          {uploadProgress !== null ? <Text style={styles.authStatus}>Envoi en cours : {uploadProgress}%</Text> : null}
+          {button("Envoyer des fichiers", () => void pickAndUpload(), false, !telegramConnected)}
+          {button("Voir mes fichiers", () => { setScreen("files"); void refreshFiles(); }, true, !telegramConnected)}
           {button("Restaurer", () => { setError(""); setScreen("restore"); }, true)}
           {button("Verrouiller / changer de disque", lock, true)}
           {button(telegramConnected ? "Compte Telegram connecté" : "Configurer Telegram", () => { setError(""); setScreen("telegram"); }, true)}
+        </>}
+        {screen === "files" && <>
+          <Text style={styles.eyebrow}>COFFRE CHIFFRÉ</Text><Text style={styles.title}>Tes fichiers.</Text>
+          {button("Actualiser", () => void refreshFiles(), true)}
+          {files.length === 0 ? <Text style={styles.body}>Aucun fichier dans ce coffre.</Text> : files.map((entry) => <View key={entry.id} style={styles.fileCard}>
+            <Text style={styles.fileName}>{entry.name}</Text>
+            <Text style={styles.fileMeta}>{(entry.size / 1024 / 1024).toFixed(2)} Mio · {entry.mimeType}</Text>
+            {button("Restaurer / partager", () => void restoreFile(entry))}
+            {button("Supprimer du coffre", () => void removeFile(entry), true)}
+          </View>)}
+          {button("Retour au coffre", () => setScreen("home"), true)}
         </>}
         {screen === "telegram" && <>
           <Text style={styles.eyebrow}>CONNEXION SÉCURISÉE</Text><Text style={styles.title}>Relie ton compte Telegram.</Text>
@@ -418,11 +523,11 @@ export default function HomeScreen() {
             </>}
             {authState === "authorizationStateReady" && <Text style={styles.connected}>Connexion établie sur cet appareil.</Text>}
           </>}
-          {(code || telegramConnected) ? button("Retour", () => setScreen(code ? "home" : "welcome"), true) : null}
+          {(code || telegramConnected) ? button("Retour", () => setScreen(pendingVaultAction?.kind === "create" ? "create" : pendingVaultAction?.kind === "restore" ? "restore" : code ? "home" : "welcome"), true) : null}
         </>}
         {screen === "locked" && <>
           <Text style={styles.eyebrow}>DISQUE MASQUÉ</Text><Text style={styles.title}>Rien n’est visible.</Text>
-          <Text style={styles.body}>Saisis le code enregistré sur cet appareil pour déverrouiller l’espace local.</Text>
+          <Text style={styles.body}>Saisis ton code privé pour rouvrir le coffre. Une connexion Telegram au compte d’origine est nécessaire.</Text>
           <TextInput value={inputCode} onChangeText={setInputCode} autoCapitalize="characters" autoCorrect={false} placeholder="Code privé" placeholderTextColor="#9895A4" style={styles.input} accessibilityLabel="Code privé" />
           {button("Déverrouiller", () => void unlockLocalCode())}
           {button("Changer de disque", () => setScreen("restore"), true)}
@@ -451,6 +556,9 @@ const styles = StyleSheet.create({
   secondaryText: { color: "#393544" },
   disabled: { opacity: 0.45 },
   note: { color: "#9895A4", fontSize: 12, lineHeight: 18, textAlign: "center", marginTop: 16 },
+  fileCard: { padding: 14, marginVertical: 8, backgroundColor: "white", borderRadius: 18, borderWidth: 1, borderColor: "#EAE8EF" },
+  fileName: { color: "#24212D", fontSize: 16, fontWeight: "700" },
+  fileMeta: { color: "#726F7D", fontSize: 12, marginTop: 5 },
   codeCard: { padding: 18, backgroundColor: "white", borderRadius: 20, borderWidth: 1, borderColor: "#EAE8EF", marginVertical: 12 },
   code: { textAlign: "center", color: "#2C244E", fontWeight: "800", fontSize: 17, letterSpacing: 1, lineHeight: 27 },
   qrBox: { alignSelf: "center", padding: 12, margin: 8, backgroundColor: "white", borderRadius: 18 },
