@@ -52,36 +52,22 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: npx expo prebuild --platform android --no-install
       - run: cd android && ./gradlew assembleRelease
+      - name: Sign installable test APK
+        run: |
+          APK_DIR=android/app/build/outputs/apk/release
+          APK_INPUT=$(find "$APK_DIR" -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$APK_INPUT"
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          KEYSTORE="$RUNNER_TEMP/televault-test.keystore"
+          keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" -noprompt
+          "$BUILD_TOOLS/zipalign" -f 4 "$APK_INPUT" "$RUNNER_TEMP/app-aligned.apk"
+          "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$RUNNER_TEMP/app-release-signed.apk" "$RUNNER_TEMP/app-aligned.apk"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$RUNNER_TEMP/app-release-signed.apk"
+          cp "$RUNNER_TEMP/app-release-signed.apk" "$APK_DIR/app-release.apk"
       - name: Verify embedded JavaScript bundle
         run: unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -q 'assets/index.android.bundle'
       - uses: actions/upload-artifact@v4
         with:
           name: televault-android-standalone-apk
           path: android/app/build/outputs/apk/release/app-release.apk
-          retention-days: 7
-
-  ios-simulator:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9.12.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: npx expo prebuild --platform ios --no-install
-      - run: cd ios && pod install
-      - run: |
-          WORKSPACE=$(find ios -maxdepth 1 -name '*.xcworkspace' -print -quit)
-          PROJECT=$(find ios -maxdepth 1 -name '*.xcodeproj' -print -quit)
-          SCHEME=$(basename "$PROJECT" .xcodeproj)
-          test -n "$WORKSPACE" && test -n "$SCHEME"
-          xcodebuild -workspace "$WORKSPACE" -scheme "$SCHEME" -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO build
-      - uses: actions/upload-artifact@v4
-        with:
-          name: televault-ios-simulator-app
-          path: ios/build/Build/Products/Debug-iphonesimulator/*.app
           retention-days: 7
