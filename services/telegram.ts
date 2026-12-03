@@ -1,5 +1,5 @@
 import { NativeEventEmitter, NativeModules, Platform } from "react-native";
-import TdLib, { type TdLibUpdateEvent } from "react-native-tdlib";
+import type { TdLibUpdateEvent } from "react-native-tdlib";
 import {
   parseTelegramAuthorizationState,
   type TelegramAuthorizationState,
@@ -11,6 +11,12 @@ function requireNativeTdLib() {
   if (Platform.OS === "web" || !NativeModules.TdLibModule) {
     throw new Error("La connexion Telegram nécessite un build natif iOS ou Android.");
   }
+}
+
+async function loadNativeTdLib() {
+  requireNativeTdLib();
+  const module = await import("react-native-tdlib");
+  return module.default;
 }
 
 export function subscribeToTelegramAuthorization(listener: AuthorizationStateListener) {
@@ -26,12 +32,12 @@ export function subscribeToTelegramAuthorization(listener: AuthorizationStateLis
 }
 
 export async function startTelegramClient(apiId: string, apiHash: string) {
-  requireNativeTdLib();
   const parsedApiId = Number(apiId);
   if (!Number.isSafeInteger(parsedApiId) || parsedApiId <= 0 || apiHash.length !== 32) {
     throw new Error("L’API ID ou l’API Hash est invalide.");
   }
 
+  const TdLib = await loadNativeTdLib();
   await TdLib.startTdLib({
     api_id: parsedApiId,
     api_hash: apiHash,
@@ -46,22 +52,22 @@ export async function startTelegramClient(apiId: string, apiHash: string) {
 }
 
 export async function submitTelegramPhone(countryCode: string, phoneNumber: string) {
-  requireNativeTdLib();
   if (!/^\+\d{1,4}$/.test(countryCode) || !/^\d{5,14}$/.test(phoneNumber)) {
     throw new Error("Vérifie l’indicatif et le numéro de téléphone.");
   }
+  const TdLib = await loadNativeTdLib();
   await TdLib.login({ countrycode: countryCode, phoneNumber });
 }
 
 export async function submitTelegramCode(code: string) {
-  requireNativeTdLib();
   const normalized = code.trim().replace(/\s+/g, "");
   if (!/^\d{4,8}$/.test(normalized)) throw new Error("Saisis le code reçu de Telegram.");
+  const TdLib = await loadNativeTdLib();
   await TdLib.verifyPhoneNumber(normalized);
 }
 
 export async function submitTelegramPassword(password: string) {
-  requireNativeTdLib();
   if (!password) throw new Error("Saisis ton mot de passe de vérification en deux étapes.");
+  const TdLib = await loadNativeTdLib();
   await TdLib.verifyPassword(password);
 }
