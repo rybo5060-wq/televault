@@ -4,19 +4,24 @@ import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   Platform,
   SafeAreaView,
   ScrollView,
   Share,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
 import { SvgXml } from "react-native-svg";
+import {
+  startTelegramClient,
+  submitTelegramCode,
+  submitTelegramPassword,
+  submitTelegramPhone,
+  subscribeToTelegramAuthorization,
+} from "@/services/telegram";
 
 const CODE_KEY = "televault.recovery-code.v1";
 const API_ID_KEY = "televault.telegram.api-id";
@@ -44,6 +49,10 @@ function normalizeCode(value: string) {
   return value.toUpperCase().replace(/[^A-Z2-9]/g, "");
 }
 
+function errorMessage(error: unknown, fallback: string) {
+  return error instanceof Error ? error.message : fallback;
+}
+
 async function saveSecret(key: string, value: string) {
   if (Platform.OS === "web") {
     throw new Error("Le stockage sécurisé est disponible dans le build mobile, pas dans l’aperçu web.");
@@ -52,81 +61,197 @@ async function saveSecret(key: string, value: string) {
 }
 
 export default function HomeScreen() {
-  const [screen, setScreen] = useState<Screen>("welcome");
+  const [screen, setScreen] = useState<Screen>("telegram");
   const [code, setCode] = useState("");
   const [inputCode, setInputCode] = useState("");
   const [saved, setSaved] = useState(false);
   const [qrXml, setQrXml] = useState("");
   const [apiId, setApiId] = useState("");
   const [apiHash, setApiHash] = useState("");
+  const [countryCode, setCountryCode] = useState("+33");
+  const [phoneNumber, setPhoneNumber] = useState("");
+  const [telegramCode, setTelegramCode] = useState("");
+  const [telegramPassword, setTelegramPassword] = useState("");
+  const [authState, setAuthState] = useState("");
   const [busy, setBusy] = useState(false);
+  const [telegramStarted, setTelegramStarted] = useState(false);
   const [telegramConnected, setTelegramConnected] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (!code) return;
-    QRCode.toString(code, { type: "svg", margin: 1, color: { dark: "#171429", light: "#FFFFFF" } })
+    QRCode.toString(code, {
+      type: "svg",
+      margin: 1,
+      color: { dark: "#171429", light: "#FFFFFF" },
+    })
       .then(setQrXml)
       .catch(() => setQrXml(""));
   }, [code]);
 
   useEffect(() => {
     if (Platform.OS === "web") return;
-    Promise.all([SecureStore.getItemAsync(API_ID_KEY), SecureStore.getItemAsync(API_HASH_KEY)])
-      .then(([id, hash]) => {
-        if (id && hash) { setApiId(id); setApiHash(hash); }
-      })
-      .catch(() => undefined);
+    try {
+      return subscribeToTelegramAuthorization((state) => {
+        setAuthState(state);
+        const connected = state === "authorizationStateReady";
+        setTelegramConnected(connected);
+        if (connected) {
+          setError("");
+          setScreen("welcome");
+        }
+      });
+    } catch {
+      // The native module is absent in Expo Web/Go; native builds register it through autolinking.
+      return undefined;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS === "web") {
+      setScreen("welcome");
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [storedId, storedHash] = await Promise.all([
+          SecureStore.getItemAsync(API_ID_KEY),
+          SecureStore.getItemAsync(API_HASH_KEY),
+        ]);
+        if (cancelled || !storedId || !storedHash) return;
+        setApiId(storedId);
+        setApiHash(storedHash);
+        const state = await startTelegramClient(storedId, storedHash);
+        if (cancelled) return;
+        setTelegramStarted(true);
+        if (state) {
+          setAuthState(state);
+          setTelegramConnected(state === "authorizationStateReady");
+          if (state === "authorizationStateReady") setScreen("welcome");
+          if (state === "authorizationStateClosed") setTelegramStarted(false);
+        }
+      } catch {
+        if (!cancelled) setError("La session Telegram enregistrée n’a pas pu démarrer. Vérifie les paramètres de connexion.");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const createCode = async () => {
-    setBusy(true); setError("");
+    setBusy(true);
+    setError("");
     try {
       const bytes = await Crypto.getRandomBytesAsync(20);
-      setCode(encodeBase32(bytes)); setSaved(false); setScreen("create");
+      setCode(encodeBase32(bytes));
+      setSaved(false);
+      setScreen("create");
     } catch {
       setError("Impossible de créer un code sûr sur cet appareil.");
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const enterWithCode = async () => {
+  const enterWithCode = () => {
     const normalized = normalizeCode(inputCode);
-    if (normalized.length !== 32) { setError("Vérifie le format de ton code privé."); return; }
-    setBusy(true); setError("");
+    if (normalized.length !== 32) {
+      setError("Vérifie le format de ton code privé.");
+      return;
+    }
+    setError(
+      telegramConnected
+        ? "La recherche chiffrée des disques Telegram n’est pas encore intégrée. Aucun disque n’a été déverrouillé."
+        : "La restauration nécessite ton compte Telegram. Connecte-le d’abord ; la recherche distante du disque reste en cours de développement.",
+    );
+    if (!telegramConnected) setScreen("telegram");
+  };
+
+  const unlockLocalCode = async () => {
+    const normalized = normalizeCode(inputCode);
+    if (normalized.length !== 32) {
+      setError("Vérifie le format de ton code privé.");
+      return;
+    }
+    setBusy(true);
+    setError("");
     try {
-      // Keep only in OS-protected storage; the original code is never sent to TeleVault's server.
-      await saveSecret(CODE_KEY, normalized);
-      setCode(normalized); setScreen("home"); setInputCode("");
-    } catch (e) { setError(e instanceof Error ? e.message : "Stockage sécurisé indisponible."); }
-    finally { setBusy(false); }
+      const stored = await SecureStore.getItemAsync(CODE_KEY);
+      if (!stored || stored !== normalized) {
+        setError("Code introuvable. Vérifie ton code.");
+        return;
+      }
+      setCode(stored);
+      setInputCode("");
+      setScreen("home");
+    } catch {
+      setError("Impossible de vérifier le code sur cet appareil.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const confirmCreate = async () => {
     if (!saved) return;
-    setBusy(true); setError("");
+    setBusy(true);
+    setError("");
     try {
       await saveSecret(CODE_KEY, normalizeCode(code));
       setScreen("home");
-    } catch (e) { setError(e instanceof Error ? e.message : "Stockage sécurisé indisponible."); }
-    finally { setBusy(false); }
+    } catch (e) {
+      setError(errorMessage(e, "Stockage sécurisé indisponible."));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const storeTelegramCredentials = async () => {
     if (!/^\d+$/.test(apiId.trim()) || apiHash.trim().length !== 32) {
-      setError("Saisis un API ID numérique et un API Hash de 32 caractères."); return;
+      setError("Saisis un API ID numérique et un API Hash de 32 caractères.");
+      return;
     }
-    if (Platform.OS === "web") { setError("La connexion Telegram nécessite le build natif iOS ou Android."); return; }
-    setBusy(true); setError("");
+    if (Platform.OS === "web") {
+      setError("La connexion Telegram nécessite le build natif iOS ou Android.");
+      return;
+    }
+    setBusy(true);
+    setError("");
     try {
       await SecureStore.setItemAsync(API_ID_KEY, apiId.trim());
       await SecureStore.setItemAsync(API_HASH_KEY, apiHash.trim());
-      setError("Identifiants conservés sur cet appareil. La connexion Telegram nécessite le client TDLib natif du build personnalisé.");
-    } catch { setError("Impossible de conserver les identifiants dans le stockage sécurisé."); }
-    finally { setBusy(false); }
+      const state = await startTelegramClient(apiId.trim(), apiHash.trim());
+      setTelegramStarted(true);
+      if (state) {
+        setAuthState(state);
+        setTelegramConnected(state === "authorizationStateReady");
+        if (state === "authorizationStateReady") setScreen("welcome");
+        if (state === "authorizationStateClosed") setTelegramStarted(false);
+      }
+    } catch (e) {
+      setError(errorMessage(e, "Impossible de démarrer TDLib."));
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const lock = async () => {
-    setCode(""); setInputCode(""); setScreen("locked");
+  const runTelegramStep = async (operation: () => Promise<void>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await operation();
+    } catch (e) {
+      setError(errorMessage(e, "La demande Telegram n’a pas abouti."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const lock = () => {
+    setCode("");
+    setInputCode("");
+    setScreen("locked");
   };
 
   const shareCode = async () => {
@@ -135,37 +260,62 @@ export default function HomeScreen() {
   };
 
   const button = (label: string, onPress: () => void, secondary = false, disabled = false) => (
-    <TouchableOpacity accessibilityRole="button" disabled={disabled || busy} onPress={onPress} style={[styles.button, secondary && styles.secondaryButton, (disabled || busy) && styles.disabled]}>
-      {busy && !secondary ? <ActivityIndicator color="#FFFFFF" /> : <Text style={[styles.buttonText, secondary && styles.secondaryText]}>{label}</Text>}
+    <TouchableOpacity
+      accessibilityRole="button"
+      disabled={disabled || busy}
+      onPress={onPress}
+      style={[styles.button, secondary && styles.secondaryButton, (disabled || busy) && styles.disabled]}
+    >
+      {busy && !secondary ? (
+        <ActivityIndicator color="#FFFFFF" />
+      ) : (
+        <Text style={[styles.buttonText, secondary && styles.secondaryText]}>{label}</Text>
+      )}
     </TouchableOpacity>
   );
+
+  const stateLabel: Record<string, string> = {
+    authorizationStateWaitTdlibParameters: "Préparation de la connexion sécurisée…",
+    authorizationStateWaitEncryptionKey: "Initialisation du stockage Telegram…",
+    authorizationStateWaitPhoneNumber: "Saisis ton numéro pour recevoir un code Telegram.",
+    authorizationStateWaitCode: "Saisis le code de connexion envoyé par Telegram.",
+    authorizationStateWaitPassword: "Ton compte demande le mot de passe de vérification en deux étapes.",
+    authorizationStateWaitOtherDeviceConfirmation: "Confirme la connexion depuis Telegram sur ton autre appareil.",
+    authorizationStateWaitRegistration: "Telegram demande une étape d’inscription qui n’est pas encore prise en charge.",
+    authorizationStateWaitEmailAddress: "Cette méthode d’authentification par courriel n’est pas encore prise en charge.",
+    authorizationStateWaitEmailCode: "Cette vérification par courriel n’est pas encore prise en charge.",
+    authorizationStateReady: "Compte Telegram connecté sur cet appareil.",
+    authorizationStateClosed: "La session Telegram est fermée. Relance la connexion.",
+  };
 
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
-        <View style={styles.brand}><View style={styles.mark}><Text style={styles.markText}>◈</Text></View><Text style={styles.brandName}>televault</Text></View>
+        <View style={styles.brand}>
+          <View style={styles.mark}><Text style={styles.markText}>◈</Text></View>
+          <Text style={styles.brandName}>televault</Text>
+        </View>
         {screen === "welcome" && <>
           <Text style={styles.eyebrow}>TON ESPACE PERSONNEL</Text>
           <Text style={styles.title}>Tes fichiers,{"\n"}à l’abri des regards.</Text>
-          <Text style={styles.body}>Un code privé pour retrouver ton disque. Pas de liste, pas de compte TeleVault.</Text>
+          <Text style={styles.body}>Un code privé pour définir ton disque. Pas de liste publique, pas de compte TeleVault.</Text>
           <View style={styles.spacer} />
           {button("Créer un nouveau disque", createCode)}
           {button("Restaurer un disque existant", () => { setError(""); setScreen("restore"); }, true)}
-          {button("Configurer Telegram", () => { setError(""); setScreen("telegram"); }, true)}
-          <Text style={styles.note}>La connexion Telegram et un build natif personnalisé sont nécessaires pour les fichiers.</Text>
+          <Text style={styles.note}>Un compte Telegram sera nécessaire pour synchroniser ou restaurer tes fichiers.</Text>
         </>}
         {screen === "create" && <>
           <Text style={styles.eyebrow}>GARDE CE CODE EN SÉCURITÉ</Text>
-          <Text style={styles.title}>Ton disque est prêt.</Text>
-          <Text style={styles.body}>Ce code est la seule clé de récupération. Si tu le perds, ton disque ne pourra pas être restauré.</Text>
+          <Text style={styles.title}>Ton code privé est prêt.</Text>
+          <Text style={styles.body}>Ce code est la clé de récupération. Si tu le perds, l’accès au disque sera impossible. La sauvegarde distante des fichiers n’est pas encore activée.</Text>
           <View style={styles.codeCard}><Text selectable style={styles.code}>{code.match(/.{1,4}/g)?.join("-")}</Text></View>
           {qrXml ? <View style={styles.qrBox}><SvgXml xml={qrXml} width={148} height={148} /></View> : null}
-          {button("Copier / partager mon code", shareCode, true)}
+          {button("Partager mon code", shareCode, true)}
           <TouchableOpacity style={styles.checkRow} onPress={() => setSaved(!saved)} accessibilityRole="checkbox" accessibilityState={{ checked: saved }}>
             <View style={[styles.checkbox, saved && styles.checked]}>{saved ? <Text style={styles.checkMark}>✓</Text> : null}</View>
             <Text style={styles.checkText}>J’ai bien sauvegardé mon code</Text>
           </TouchableOpacity>
-          {button("Entrer dans mon disque", confirmCreate, false, !saved)}
+          {button("Continuer", confirmCreate, false, !saved)}
           {button("Retour", () => setScreen("welcome"), true)}
         </>}
         {screen === "restore" && <>
@@ -176,31 +326,51 @@ export default function HomeScreen() {
           {button("Retour", () => { setError(""); setScreen("welcome"); }, true)}
         </>}
         {screen === "home" && <>
-          <Text style={styles.eyebrow}>DISQUE PRIVÉ</Text><Text style={styles.title}>Tout est à sa place.</Text>
-          <Text style={styles.body}>Connecte ton compte Telegram pour synchroniser les fichiers dans ton espace privé.</Text>
-          {button("Envoyer un fichier", () => { setError("Le transfert nécessite TDLib natif et une session Telegram active."); setScreen("telegram"); })}
-          {button("Voir mes fichiers", () => setError("Aucun index Telegram n’a encore été synchronisé sur cet appareil."), true)}
-          {button("Restaurer", () => setScreen("restore"), true)}
+          <Text style={styles.eyebrow}>DISQUE PRIVÉ</Text><Text style={styles.title}>Ton espace est prêt.</Text>
+          <Text style={styles.body}>{telegramConnected ? "Telegram est connecté. Les transferts et la recherche distante ne sont pas encore activés." : "Connecte ton compte Telegram pour préparer la synchronisation de tes fichiers."}</Text>
+          {button("Envoyer un fichier", () => setError("Le transfert chiffré n’est pas encore disponible."), false, true)}
+          {button("Voir mes fichiers", () => setError("L’index distant n’est pas encore disponible."), true, true)}
+          {button("Restaurer", () => { setError(""); setScreen("restore"); }, true)}
           {button("Verrouiller / changer de disque", lock, true)}
-          {button("Paramètres Telegram", () => setScreen("telegram"), true)}
+          {button(telegramConnected ? "Compte Telegram connecté" : "Configurer Telegram", () => { setError(""); setScreen("telegram"); }, true)}
         </>}
         {screen === "telegram" && <>
           <Text style={styles.eyebrow}>CONNEXION SÉCURISÉE</Text><Text style={styles.title}>Relie ton compte Telegram.</Text>
-          <Text style={styles.body}>Saisis l’API ID et l’API Hash de ton application Telegram. Ils sont gardés sur cet appareil. Ensuite, le build natif affichera la connexion Telegram.</Text>
-          <TextInput value={apiId} onChangeText={setApiId} keyboardType="number-pad" placeholder="API ID" placeholderTextColor="#9895A4" style={styles.input} />
-          <TextInput value={apiHash} onChangeText={setApiHash} autoCapitalize="none" autoCorrect={false} secureTextEntry placeholder="API Hash (32 caractères)" placeholderTextColor="#9895A4" style={styles.input} />
-          {button("Enregistrer sur cet appareil", storeTelegramCredentials)}
-          {button("Connexion Telegram", () => setError("Étape TDLib native à finaliser : code Telegram/2FA non simulé."), true)}
-          {button("Retour", () => setScreen(code ? "home" : "welcome"), true)}
+          <Text style={styles.body}>La connexion utilise le client Telegram natif TDLib. L’API ID et l’API Hash sont conservés sur cet appareil ; un binaire distribué peut toutefois être inspecté. Ne mets jamais ces valeurs dans Git, les logs ou des captures.</Text>
+          {!telegramStarted && <>
+            <TextInput value={apiId} onChangeText={setApiId} keyboardType="number-pad" placeholder="API ID" placeholderTextColor="#9895A4" style={styles.input} accessibilityLabel="API ID de l’application Telegram" />
+            <TextInput value={apiHash} onChangeText={setApiHash} autoCapitalize="none" autoCorrect={false} secureTextEntry placeholder="API Hash (32 caractères)" placeholderTextColor="#9895A4" style={styles.input} accessibilityLabel="API Hash de l’application Telegram" />
+            {button("Enregistrer et continuer", storeTelegramCredentials)}
+          </>}
+          {telegramStarted && <>
+            <Text style={styles.authStatus}>{stateLabel[authState] ?? "Connexion Telegram en cours…"}</Text>
+            {authState === "authorizationStateWaitPhoneNumber" && <>
+              <View style={styles.phoneRow}>
+                <TextInput value={countryCode} onChangeText={setCountryCode} keyboardType="phone-pad" placeholder="+33" placeholderTextColor="#9895A4" style={[styles.input, styles.countryInput]} accessibilityLabel="Indicatif pays" />
+                <TextInput value={phoneNumber} onChangeText={setPhoneNumber} keyboardType="phone-pad" placeholder="Numéro de téléphone" placeholderTextColor="#9895A4" style={[styles.input, styles.phoneInput]} accessibilityLabel="Numéro de téléphone" />
+              </View>
+              {button("Envoyer le code Telegram", () => void runTelegramStep(() => submitTelegramPhone(countryCode, phoneNumber)))}
+            </>}
+            {authState === "authorizationStateWaitCode" && <>
+              <TextInput value={telegramCode} onChangeText={setTelegramCode} keyboardType="number-pad" autoComplete="one-time-code" placeholder="Code de connexion" placeholderTextColor="#9895A4" style={styles.input} accessibilityLabel="Code reçu de Telegram" />
+              {button("Vérifier le code", () => void runTelegramStep(() => submitTelegramCode(telegramCode)))}
+            </>}
+            {authState === "authorizationStateWaitPassword" && <>
+              <TextInput value={telegramPassword} onChangeText={setTelegramPassword} secureTextEntry autoCapitalize="none" placeholder="Mot de passe 2FA" placeholderTextColor="#9895A4" style={styles.input} accessibilityLabel="Mot de passe de vérification en deux étapes" />
+              {button("Vérifier le mot de passe", () => void runTelegramStep(() => submitTelegramPassword(telegramPassword)))}
+            </>}
+            {authState === "authorizationStateReady" && <Text style={styles.connected}>Connexion établie sur cet appareil.</Text>}
+          </>}
+          {(code || telegramConnected) ? button("Retour", () => setScreen(code ? "home" : "welcome"), true) : null}
         </>}
         {screen === "locked" && <>
           <Text style={styles.eyebrow}>DISQUE MASQUÉ</Text><Text style={styles.title}>Rien n’est visible.</Text>
-          <Text style={styles.body}>Saisis ton code privé pour déverrouiller ton disque.</Text>
-          <TextInput value={inputCode} onChangeText={setInputCode} autoCapitalize="characters" autoCorrect={false} placeholder="Code privé" placeholderTextColor="#9895A4" style={styles.input} />
-          {button("Déverrouiller", enterWithCode)}
+          <Text style={styles.body}>Saisis le code enregistré sur cet appareil pour déverrouiller l’espace local.</Text>
+          <TextInput value={inputCode} onChangeText={setInputCode} autoCapitalize="characters" autoCorrect={false} placeholder="Code privé" placeholderTextColor="#9895A4" style={styles.input} accessibilityLabel="Code privé" />
+          {button("Déverrouiller", () => void unlockLocalCode())}
           {button("Changer de disque", () => setScreen("restore"), true)}
         </>}
-        {!!error && <View style={styles.errorBox}><Text style={styles.errorText}>{error}</Text></View>}
+        {!!error && <View style={styles.errorBox} accessibilityRole="alert"><Text style={styles.errorText}>{error}</Text></View>}
         <View style={styles.footer}><Text style={styles.footerText}>Privé par conception · La clé reste chez toi</Text></View>
       </ScrollView>
     </SafeAreaView>
@@ -208,9 +378,38 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: "#F7F6F3" }, page: { flexGrow: 1, padding: 24, paddingTop: 32, maxWidth: 520, width: "100%", alignSelf: "center" },
-  brand: { flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 54 }, mark: { width: 36, height: 36, borderRadius: 13, backgroundColor: "#7155E8", alignItems: "center", justifyContent: "center" }, markText: { color: "white", fontSize: 22 }, brandName: { fontSize: 18, fontWeight: "700", color: "#24212D", letterSpacing: -0.5 },
-  eyebrow: { color: "#6E5ADC", fontSize: 12, fontWeight: "800", letterSpacing: 1.4, marginBottom: 12 }, title: { color: "#1E1B26", fontSize: 34, lineHeight: 41, letterSpacing: -1.1, fontWeight: "700", marginBottom: 14 }, body: { color: "#726F7D", fontSize: 16, lineHeight: 24, marginBottom: 20 }, spacer: { flex: 1, minHeight: 90 },
-  button: { minHeight: 56, borderRadius: 18, backgroundColor: "#7155E8", alignItems: "center", justifyContent: "center", paddingHorizontal: 18, marginTop: 10 }, buttonText: { color: "white", fontSize: 16, fontWeight: "700" }, secondaryButton: { backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#EAE8EF" }, secondaryText: { color: "#393544" }, disabled: { opacity: 0.45 },
-  note: { color: "#9895A4", fontSize: 12, lineHeight: 18, textAlign: "center", marginTop: 16 }, codeCard: { padding: 18, backgroundColor: "white", borderRadius: 20, borderWidth: 1, borderColor: "#EAE8EF", marginVertical: 12 }, code: { textAlign: "center", color: "#2C244E", fontWeight: "800", fontSize: 17, letterSpacing: 1, lineHeight: 27 }, qrBox: { alignSelf: "center", padding: 12, margin: 8, backgroundColor: "white", borderRadius: 18 }, checkRow: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 16 }, checkbox: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: "#B6B2C0", alignItems: "center", justifyContent: "center" }, checked: { backgroundColor: "#7155E8", borderColor: "#7155E8" }, checkMark: { color: "white", fontWeight: "800" }, checkText: { color: "#393544", fontSize: 14, flex: 1 }, input: { backgroundColor: "white", borderWidth: 1, borderColor: "#EAE8EF", borderRadius: 16, padding: 17, color: "#201D29", fontSize: 16, marginVertical: 8 }, errorBox: { backgroundColor: "#FFF0EE", borderRadius: 14, padding: 13, marginTop: 16 }, errorText: { color: "#A43A32", fontSize: 14, lineHeight: 20 }, footer: { marginTop: 38, alignItems: "center" }, footerText: { fontSize: 12, color: "#A19EAA" },
+  safe: { flex: 1, backgroundColor: "#F7F6F3" },
+  page: { flexGrow: 1, padding: 24, paddingTop: 32, maxWidth: 520, width: "100%", alignSelf: "center" },
+  brand: { flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 54 },
+  mark: { width: 36, height: 36, borderRadius: 13, backgroundColor: "#7155E8", alignItems: "center", justifyContent: "center" },
+  markText: { color: "white", fontSize: 22 },
+  brandName: { fontSize: 18, fontWeight: "700", color: "#24212D", letterSpacing: -0.5 },
+  eyebrow: { color: "#6E5ADC", fontSize: 12, fontWeight: "800", letterSpacing: 1.4, marginBottom: 12 },
+  title: { color: "#1E1B26", fontSize: 34, lineHeight: 41, letterSpacing: -1.1, fontWeight: "700", marginBottom: 14 },
+  body: { color: "#726F7D", fontSize: 16, lineHeight: 24, marginBottom: 20 },
+  spacer: { flex: 1, minHeight: 90 },
+  button: { minHeight: 56, borderRadius: 18, backgroundColor: "#7155E8", alignItems: "center", justifyContent: "center", paddingHorizontal: 18, marginTop: 10 },
+  buttonText: { color: "white", fontSize: 16, fontWeight: "700" },
+  secondaryButton: { backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#EAE8EF" },
+  secondaryText: { color: "#393544" },
+  disabled: { opacity: 0.45 },
+  note: { color: "#9895A4", fontSize: 12, lineHeight: 18, textAlign: "center", marginTop: 16 },
+  codeCard: { padding: 18, backgroundColor: "white", borderRadius: 20, borderWidth: 1, borderColor: "#EAE8EF", marginVertical: 12 },
+  code: { textAlign: "center", color: "#2C244E", fontWeight: "800", fontSize: 17, letterSpacing: 1, lineHeight: 27 },
+  qrBox: { alignSelf: "center", padding: 12, margin: 8, backgroundColor: "white", borderRadius: 18 },
+  checkRow: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 16 },
+  checkbox: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: "#B6B2C0", alignItems: "center", justifyContent: "center" },
+  checked: { backgroundColor: "#7155E8", borderColor: "#7155E8" },
+  checkMark: { color: "white", fontWeight: "800" },
+  checkText: { color: "#393544", fontSize: 14, flex: 1 },
+  input: { backgroundColor: "white", borderWidth: 1, borderColor: "#EAE8EF", borderRadius: 16, padding: 17, color: "#201D29", fontSize: 16, marginVertical: 8 },
+  phoneRow: { flexDirection: "row", gap: 8 },
+  countryInput: { flex: 0.32 },
+  phoneInput: { flex: 0.68 },
+  authStatus: { backgroundColor: "#FFFFFF", borderRadius: 14, padding: 14, color: "#393544", fontSize: 14, lineHeight: 20, marginBottom: 8 },
+  connected: { color: "#247A54", fontSize: 15, fontWeight: "700", paddingVertical: 12 },
+  errorBox: { backgroundColor: "#FFF0EE", borderRadius: 14, padding: 13, marginTop: 16 },
+  errorText: { color: "#A43A32", fontSize: 14, lineHeight: 20 },
+  footer: { marginTop: 38, alignItems: "center" },
+  footerText: { fontSize: 12, color: "#A19EAA" },
 });

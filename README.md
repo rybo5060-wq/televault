@@ -4,7 +4,7 @@ Application Expo/React Native iOS + Android de stockage privé via Telegram MTPr
 
 ## État actuel
 
-Le socle UI comprend l’accueil, la création d’un code aléatoire (160 bits), le QR, la confirmation de sauvegarde, la saisie de restauration, le verrouillage et un écran de paramètres Telegram. Les identifiants saisis dans l’écran Telegram sont stockés dans SecureStore sur l’appareil natif. **La connexion TDLib, la création du disque Telegram, l’index, les transferts chiffrés, les restaurations de fichiers, le test réel sur téléphone et la vidéo de démonstration restent à finaliser.** L’aperçu web ne valide pas SecureStore ni TDLib. Ne pas utiliser de données sensibles dans ce prototype.
+L’application comprend l’accueil, la création locale d’un code aléatoire (160 bits), son QR, la confirmation de sauvegarde, le verrouillage et un écran Telegram. Le flux d’autorisation TDLib réactif (téléphone, code, 2FA) est implémenté et compile pour iOS/Android, mais n’a pas été testé avec un compte réel. **La recherche distante du disque, les manifestes, les transferts chiffrés, la restauration de fichiers, le test sur un vrai téléphone et la vidéo de démonstration restent à finaliser.** Un code syntaxiquement valide ne prouve pas qu’un disque distant existe ; l’interface ne doit pas prétendre l’avoir restauré. L’aperçu web ne valide pas SecureStore ni TDLib.
 
 ## Installation
 
@@ -22,7 +22,7 @@ La librairie `react-native-tdlib` contient TDLib natif : une build personnalisé
 
 ## Identifiants Telegram
 
-MTProto demande **un `api_id` et un `api_hash`** d’application, obtenus par le propriétaire sur [my.telegram.org/apps](https://my.telegram.org/apps). L’API ID seul ne suffit pas. Les utilisateurs s’authentifient ensuite avec leur compte Telegram et peuvent devoir confirmer un code et un mot de passe 2FA. Dans le prototype, les champs sont saisis dans l’app et conservés localement dans SecureStore ; aucune valeur n’est fournie par le dépôt ou le workflow CI. Les valeurs ne doivent jamais être écrites dans Git, les logs, un bundle `.env` public ou une capture d’écran. Vérifier les conditions officielles Telegram et la politique de confidentialité avant distribution ; un compte Telegram est requis en plus du code privé.
+MTProto demande **un `api_id` et un `api_hash`** d’application, obtenus par le propriétaire sur [my.telegram.org/apps](https://my.telegram.org/apps). L’API ID seul ne suffit pas. Les utilisateurs s’authentifient ensuite avec leur compte Telegram et peuvent devoir confirmer un code et un mot de passe 2FA. Les champs sont conservés localement dans SecureStore ; ils ne sont pas fournis par le dépôt ou le workflow CI. SecureStore protège le stockage au repos, mais ne peut pas empêcher l’inspection des identifiants dans un binaire natif distribué. Ne jamais les écrire dans Git, les logs, un bundle `.env` public ou une capture. Vérifier les conditions Telegram et la politique de confidentialité avant toute distribution ; un compte Telegram est requis en plus du code privé.
 
 La session et les données Telegram sont gérées par TDLib. Aucune clé de bot ou configuration backend Telegram n’est utilisée par l’architecture MTProto retenue.
 

@@ -5,7 +5,7 @@
 - [ ] Le code est l’unique clé d’accès ; aucun compte email, mot de passe classique ou catalogue de disques n’est demandé.
 - [ ] Le code est long, unique, généré automatiquement et facile à copier ; son format reste lisible (`XXXX-XXXX-XXXX-XXXX` comme exemple).
 - [ ] L’utilisateur peut copier, partager en QR code et exporter/sauvegarder son code. La perte du code est expliquée clairement comme perte d’accès au disque.
-- [ ] Au premier lancement, l’écran de bienvenue propose « Créer un nouveau disque » et « Restaurer un disque existant ».
+- [ ] Au premier lancement natif, l’app demande l’API ID/API Hash MTProto, puis l’authentification Telegram si nécessaire ; après cette configuration, l’écran de bienvenue propose « Créer un nouveau disque » et « Restaurer un disque existant ».
 - [ ] La création génère un code privé, l’affiche en grand, donne les actions Copier et QR Code, exige la case « J’ai bien sauvegardé mon code », puis permet « Entrer dans mon disque ».
 - [ ] La restauration offre un champ pour le code, le bouton « Déverrouiller mon disque », le message générique « Code introuvable. Vérifie ton code. » en cas d’échec, et ouvre les fichiers en cas de succès.
 - [ ] Le disque déverrouillé peut être mémorisé localement ; Paramètres propose « Verrouiller / Changer de disque ».
@@ -57,11 +57,12 @@
 - [ ] Paramètres > Aide : Tutoriel, FAQ et Contacter support.
 
 ## Backend Telegram et intégrité
-- [ ] Les secrets Telegram résident uniquement côté serveur et ne sont jamais demandés à un utilisateur final de l’app.
+- [ ] L’API ID/API Hash du client MTProto sont saisis dans l’app et conservés localement ; ils ne sont jamais envoyés au serveur TeleVault ni journalisés. La documentation explique que SecureStore protège le stockage au repos mais n’empêche pas l’inspection d’un binaire distribué.
+- [ ] Chaque utilisateur s’authentifie à son compte Telegram par le flux TDLib réactif : numéro, code reçu, puis mot de passe 2FA si demandé. Les étapes d’inscription/courriel non prises en charge sont annoncées clairement.
 - [ ] Les fichiers et noms de fichiers sont chiffrés côté client avant envoi ; les clés de contenu restent sur l’appareil/le code de récupération.
 - [ ] Les gros fichiers sont découpés et reconstitués avec intégrité vérifiée ; les transferts gèrent reprise et état clairement.
 - [ ] Une sauvegarde automatique optionnelle peut cibler la galerie ou un dossier choisi.
-- [ ] Tant que les secrets et destinations Telegram du backend ne sont pas configurés, l’app n’affirme pas qu’un fichier a été réellement sauvegardé.
+- [ ] Tant que la recherche de disque, les manifestes et les opérations distantes Telegram ne sont pas implémentés et testés, l’app n’affirme pas qu’un code a restauré un disque ni qu’un fichier a été sauvegardé.
 
 ## GitHub, documentation et livrables
 - [ ] Un dépôt GitHub privé `rybo5060-wq/televault` contient le code source et une GitHub Action de validation/build Android+iOS.
