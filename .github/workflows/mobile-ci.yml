@@ -47,6 +47,8 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools, platforms;android-35, build-tools;35.0.0'
       - run: pnpm install --frozen-lockfile
       - run: npx expo prebuild --platform android --no-install
       - run: cd android && ./gradlew assembleDebug
@@ -70,7 +72,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: npx expo prebuild --platform ios --no-install
       - run: cd ios && pod install
-      - run: xcodebuild -workspace ios/TeleVault.xcworkspace -scheme TeleVault -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - run: |
+          WORKSPACE=$(find ios -maxdepth 1 -name '*.xcworkspace' -print -quit)
+          PROJECT=$(find ios -maxdepth 1 -name '*.xcodeproj' -print -quit)
+          SCHEME=$(basename "$PROJECT" .xcodeproj)
+          test -n "$WORKSPACE" && test -n "$SCHEME"
+          xcodebuild -workspace "$WORKSPACE" -scheme "$SCHEME" -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO build
       - uses: actions/upload-artifact@v4
         with:
           name: televault-ios-simulator-app
