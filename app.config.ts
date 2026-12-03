@@ -107,6 +107,7 @@ const config: ExpoConfig = {
   plugins: [
     "expo-asset",
     "expo-router",
+    "expo-sharing",
     [
       "expo-audio",
       {
