@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   react-native-tdlib@2.4.0:
-    hash: xstyejmfazlvfrwyguc7avpify
+    hash: wlevxo5wywqqoepgdgo3lzeeqy
     path: patches/react-native-tdlib@2.4.0.patch
 
 importers:
@@ -174,7 +174,7 @@ importers:
         version: 15.16.0(react-native@0.88.1(@babel/core@7.28.5)(@react-native/metro-config@0.88.1(@babel/core@7.28.5))(@types/react@19.3.2)(react@19.3.0))(react@19.3.0)
       react-native-tdlib:
         specifier: ^2.4.0
-        version: 2.4.0(patch_hash=xstyejmfazlvfrwyguc7avpify)(react-native@0.88.1(@babel/core@7.28.5)(@react-native/metro-config@0.88.1(@babel/core@7.28.5))(@types/react@19.3.2)(react@19.3.0))(react@19.3.0)
+        version: 2.4.0(patch_hash=wlevxo5wywqqoepgdgo3lzeeqy)(react-native@0.88.1(@babel/core@7.28.5)(@react-native/metro-config@0.88.1(@babel/core@7.28.5))(@types/react@19.3.2)(react@19.3.0))(react@19.3.0)
       react-native-web:
         specifier: ~0.21.4
         version: 0.21.4(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
@@ -10742,7 +10742,7 @@ snapshots:
       react: 19.3.0
       react-native: 0.88.1(@babel/core@7.28.5)(@react-native/metro-config@0.88.1(@babel/core@7.28.5))(@types/react@19.3.2)(react@19.3.0)
 
-  react-native-tdlib@2.4.0(patch_hash=xstyejmfazlvfrwyguc7avpify)(react-native@0.88.1(@babel/core@7.28.5)(@react-native/metro-config@0.88.1(@babel/core@7.28.5))(@types/react@19.3.2)(react@19.3.0))(react@19.3.0):
+  react-native-tdlib@2.4.0(patch_hash=wlevxo5wywqqoepgdgo3lzeeqy)(react-native@0.88.1(@babel/core@7.28.5)(@react-native/metro-config@0.88.1(@babel/core@7.28.5))(@types/react@19.3.2)(react@19.3.0))(react@19.3.0):
     dependencies:
       react: 19.3.0
       react-native: 0.88.1(@babel/core@7.28.5)(@react-native/metro-config@0.88.1(@babel/core@7.28.5))(@types/react@19.3.2)(react@19.3.0)

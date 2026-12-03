@@ -1,5 +1,5 @@
 diff --git a/android/src/main/java/com/reactnativetdlib/tdlibclient/TdLibModule.java b/android/src/main/java/com/reactnativetdlib/tdlibclient/TdLibModule.java
-index b401461..b9d1692 100644
+index b40146151b9600d1f9377a3bcf667553dd960f9f..e56fafeddef08acc1e428c22027cefa3a07beff7 100644
 --- a/android/src/main/java/com/reactnativetdlib/tdlibclient/TdLibModule.java
 +++ b/android/src/main/java/com/reactnativetdlib/tdlibclient/TdLibModule.java
 @@ -52,7 +52,7 @@ import androidx.annotation.NonNull;
@@ -11,7 +11,7 @@ index b401461..b9d1692 100644
      private final Gson gson = TdLibJson.GSON;
  
      private final ReactApplicationContext reactContext;
-@@ -196,16 +196,61 @@ public class TdLibModule extends ReactContextBaseJavaModule {
+@@ -196,16 +196,63 @@ public class TdLibModule extends ReactContextBaseJavaModule {
  
      @ReactMethod
      public void startTdLib(ReadableMap parameters, Promise promise) {
@@ -32,6 +32,8 @@ index b401461..b9d1692 100644
 -                return;
 -            }
 -
++            // Read React Native bridge values on the module queue, not from the TDLib worker.
++            final TdApi.SetTdlibParameters tdlibParameters = buildTdLibParameters(parameters);
              client = Client.create(
                  new Client.ResultHandler() {
                      @Override
@@ -61,7 +63,7 @@ index b401461..b9d1692 100644
 +                                            promise.reject("TDLIB_CLIENT_TIMEOUT", "TDLib client did not start.");
 +                                        }
 +                                    } else {
-+                                        setTdLibParameters(parameters, promise, startPromiseSettled);
++                                        setTdLibParameters(tdlibParameters, promise, startPromiseSettled);
 +                                    }
 +                                    parametersExecutor.shutdown();
 +                                });
@@ -78,7 +80,7 @@ index b401461..b9d1692 100644
                          WritableMap map = Arguments.createMap();
                          String json = gson.toJson(object);
  
-@@ -222,16 +267,6 @@ public class TdLibModule extends ReactContextBaseJavaModule {
+@@ -222,16 +269,6 @@ public class TdLibModule extends ReactContextBaseJavaModule {
                              .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
                              .emit("tdlib-update", map);
  
@@ -95,7 +97,7 @@ index b401461..b9d1692 100644
                          if (object instanceof TdApi.UpdateMessageInteractionInfo) {
                              TdApi.UpdateMessageInteractionInfo interaction =
                                      (TdApi.UpdateMessageInteractionInfo) object;
-@@ -245,15 +280,16 @@ public class TdLibModule extends ReactContextBaseJavaModule {
+@@ -245,15 +282,16 @@ public class TdLibModule extends ReactContextBaseJavaModule {
                          }
                      }
                  },
@@ -118,33 +120,76 @@ index b401461..b9d1692 100644
          }
      }
  
-@@ -1681,12 +1717,22 @@ public void addComment(
+@@ -1681,44 +1719,65 @@ public void addComment(
  
      // =================================== Helpers ========================================
  
 -    private void setTdLibParameters(ReadableMap parameters, Promise promise) {
-+    private void setTdLibParameters(ReadableMap parameters, Promise promise, AtomicBoolean startPromiseSettled) {
++    private TdApi.SetTdlibParameters buildTdLibParameters(ReadableMap parameters) throws IOException {
++        TdApi.SetTdlibParameters tdlibParameters = new TdApi.SetTdlibParameters();
++        File tdlibDirectory = new File(getReactApplicationContext().getFilesDir(), "tdlib");
++        File databaseDirectory = new File(tdlibDirectory, "db");
++        File filesDirectory = new File(tdlibDirectory, "files");
++        if ((!databaseDirectory.isDirectory() && !databaseDirectory.mkdirs())
++                || (!filesDirectory.isDirectory() && !filesDirectory.mkdirs())) {
++            throw new IOException("Unable to create TDLib storage directories");
++        }
++        tdlibParameters.databaseDirectory = databaseDirectory.getAbsolutePath();
++        tdlibParameters.filesDirectory = filesDirectory.getAbsolutePath();
++        tdlibParameters.databaseEncryptionKey = parameters.hasKey("database_encryption_key") && !parameters.isNull("database_encryption_key") ? Base64.decode(parameters.getString("database_encryption_key"), Base64.DEFAULT) : new byte[0];
++        tdlibParameters.useChatInfoDatabase = true;
++        tdlibParameters.useMessageDatabase = true;
++        tdlibParameters.useSecretChats = false;
++        tdlibParameters.apiId = parameters.getInt("api_id");
++        tdlibParameters.apiHash = parameters.getString("api_hash");
++        tdlibParameters.systemLanguageCode = parameters.hasKey("system_language_code")
++            ? parameters.getString("system_language_code")
++            : "en";
++        tdlibParameters.deviceModel = parameters.hasKey("device_model")
++            ? parameters.getString("device_model")
++            : "React Native";
++        tdlibParameters.systemVersion = parameters.hasKey("system_version")
++            ? parameters.getString("system_version")
++            : "1.0";
++        tdlibParameters.applicationVersion = parameters.hasKey("application_version")
++            ? parameters.getString("application_version")
++            : "1.0";
++        tdlibParameters.useFileDatabase = true;
++        tdlibParameters.useTestDc = parameters.hasKey("use_test_dc")
++            && !parameters.isNull("use_test_dc")
++            && parameters.getBoolean("use_test_dc");
++        return tdlibParameters;
++    }
++
++    private void setTdLibParameters(TdApi.SetTdlibParameters tdlibParameters, Promise promise, AtomicBoolean startPromiseSettled) {
          try {
-             TdApi.SetTdlibParameters tdlibParameters = new TdApi.SetTdlibParameters();
+-            TdApi.SetTdlibParameters tdlibParameters = new TdApi.SetTdlibParameters();
 -            tdlibParameters.databaseDirectory = getReactApplicationContext().getFilesDir().getAbsolutePath() + "/tdlib";
-+            File tdlibDirectory = new File(getReactApplicationContext().getFilesDir(), "tdlib");
-+            File databaseDirectory = new File(tdlibDirectory, "db");
-+            File filesDirectory = new File(tdlibDirectory, "files");
-+            if ((!databaseDirectory.isDirectory() && !databaseDirectory.mkdirs())
-+                    || (!filesDirectory.isDirectory() && !filesDirectory.mkdirs())) {
-+                throw new IOException("Unable to create TDLib storage directories");
-+            }
-+            tdlibParameters.databaseDirectory = databaseDirectory.getAbsolutePath();
-+            tdlibParameters.filesDirectory = filesDirectory.getAbsolutePath();
-+            tdlibParameters.databaseEncryptionKey = parameters.hasKey("database_encryption_key") && !parameters.isNull("database_encryption_key") ? Base64.decode(parameters.getString("database_encryption_key"), Base64.DEFAULT) : new byte[0];
-+            tdlibParameters.useChatInfoDatabase = true;
-             tdlibParameters.useMessageDatabase = true;
+-            tdlibParameters.useMessageDatabase = true;
 -            tdlibParameters.useSecretChats = true;
-+            tdlibParameters.useSecretChats = false;
-             tdlibParameters.apiId = parameters.getInt("api_id");
-             tdlibParameters.apiHash = parameters.getString("api_hash");
-             tdlibParameters.systemLanguageCode = parameters.hasKey("system_language_code")
-@@ -1710,15 +1756,21 @@ public void addComment(
+-            tdlibParameters.apiId = parameters.getInt("api_id");
+-            tdlibParameters.apiHash = parameters.getString("api_hash");
+-            tdlibParameters.systemLanguageCode = parameters.hasKey("system_language_code")
+-                ? parameters.getString("system_language_code")
+-                : "en";
+-            tdlibParameters.deviceModel = parameters.hasKey("device_model")
+-                ? parameters.getString("device_model")
+-                : "React Native";
+-            tdlibParameters.systemVersion = parameters.hasKey("system_version")
+-                ? parameters.getString("system_version")
+-                : "1.0";
+-            tdlibParameters.applicationVersion = parameters.hasKey("application_version")
+-                ? parameters.getString("application_version")
+-                : "1.0";
+-            tdlibParameters.useFileDatabase = true;
+-            tdlibParameters.useTestDc = parameters.hasKey("use_test_dc")
+-                && !parameters.isNull("use_test_dc")
+-                && parameters.getBoolean("use_test_dc");
+-
+-            client.send(tdlibParameters, new Client.ResultHandler() {
++            Client activeClient = client;
++            if (activeClient == null) throw new IllegalStateException("TDLib client is not initialized");
++            activeClient.send(tdlibParameters, new Client.ResultHandler() {
                  @Override
                  public void onResult(TdApi.Object object) {
                      if (object instanceof TdApi.Ok) {
@@ -170,7 +215,7 @@ index b401461..b9d1692 100644
      }
  
 diff --git a/index.d.ts b/index.d.ts
-index 13fdbe3..5bd7a5f 100644
+index 13fdbe3851174a929cb5c2be59cdab5a12d953d2..5bd7a5f3046aeea016beff97e7259ae895ad097f 100644
 --- a/index.d.ts
 +++ b/index.d.ts
 @@ -9,6 +9,7 @@ declare module "react-native-tdlib" {
@@ -182,7 +227,7 @@ index 13fdbe3..5bd7a5f 100644
      device_model?: string;
      system_version?: string;
 diff --git a/ios/TdLibModule.mm b/ios/TdLibModule.mm
-index 922ac70..c5eada0 100644
+index 922ac701469a99de4c4d0b7ade2694c8a6d10e35..c5eada0cdc61e89ef2610da2ea41d220cbf1ede1 100644
 --- a/ios/TdLibModule.mm
 +++ b/ios/TdLibModule.mm
 @@ -6,6 +6,11 @@
