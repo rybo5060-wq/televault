@@ -101,9 +101,8 @@
   },
   "packageManager": "pnpm@9.12.0",
   "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild",
-      "unrs-resolver"
-    ]
+    "patchedDependencies": {
+      "react-native-tdlib@2.4.0": "patches/react-native-tdlib@2.4.0.patch"
+    }
   }
 }

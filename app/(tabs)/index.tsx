@@ -26,8 +26,32 @@ import {
 const CODE_KEY = "televault.recovery-code.v1";
 const API_ID_KEY = "televault.telegram.api-id";
 const API_HASH_KEY = "televault.telegram.api-hash";
+const API_START_PENDING_KEY = "televault.telegram.start-pending";
+const API_START_BLOCKED_KEY = "televault.telegram.start-blocked";
+const STABLE_TELEGRAM_STATES = new Set([
+  "authorizationStateWaitPhoneNumber",
+  "authorizationStateWaitCode",
+  "authorizationStateWaitPassword",
+  "authorizationStateWaitOtherDeviceConfirmation",
+  "authorizationStateWaitRegistration",
+  "authorizationStateWaitEmailAddress",
+  "authorizationStateWaitEmailCode",
+  "authorizationStateReady",
+]);
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 type Screen = "welcome" | "create" | "restore" | "home" | "telegram" | "locked";
+
+async function clearTelegramStartGuard() {
+  await Promise.all([
+    SecureStore.deleteItemAsync(API_START_PENDING_KEY),
+    SecureStore.deleteItemAsync(API_START_BLOCKED_KEY),
+  ]);
+}
+
+async function blockTelegramAutoStart() {
+  await SecureStore.setItemAsync(API_START_BLOCKED_KEY, "true");
+  await SecureStore.deleteItemAsync(API_START_PENDING_KEY);
+}
 
 function encodeBase32(bytes: Uint8Array) {
   let bits = 0;
@@ -94,6 +118,12 @@ export default function HomeScreen() {
     try {
       return subscribeToTelegramAuthorization((state) => {
         setAuthState(state);
+        if (STABLE_TELEGRAM_STATES.has(state)) {
+          void clearTelegramStartGuard().catch(() => undefined);
+        } else if (state === "authorizationStateClosed") {
+          void blockTelegramAutoStart().catch(() => undefined);
+          setTelegramStarted(false);
+        }
         const connected = state === "authorizationStateReady";
         setTelegramConnected(connected);
         if (connected) {
@@ -115,14 +145,32 @@ export default function HomeScreen() {
     let cancelled = false;
     void (async () => {
       try {
-        const [storedId, storedHash] = await Promise.all([
+        const [storedId, storedHash, pendingStart, startBlocked] = await Promise.all([
           SecureStore.getItemAsync(API_ID_KEY),
           SecureStore.getItemAsync(API_HASH_KEY),
+          SecureStore.getItemAsync(API_START_PENDING_KEY),
+          SecureStore.getItemAsync(API_START_BLOCKED_KEY),
         ]);
-        if (cancelled || !storedId || !storedHash) return;
-        setApiId(storedId);
-        setApiHash(storedHash);
+        if (cancelled) return;
+        if (storedId) setApiId(storedId);
+        if (storedHash) setApiHash(storedHash);
+        if (!storedId || !storedHash) return;
+        if (pendingStart === "true") await blockTelegramAutoStart();
+        if (pendingStart === "true" || startBlocked === "true") {
+          if (!cancelled) {
+            setError(
+              "La dernière tentative de connexion Telegram a été interrompue. Les identifiants restent enregistrés ; appuie sur « Enregistrer et continuer » pour réessayer.",
+            );
+          }
+          return;
+        }
+        await SecureStore.setItemAsync(API_START_PENDING_KEY, "true");
         const state = await startTelegramClient(storedId, storedHash);
+        if (state && STABLE_TELEGRAM_STATES.has(state)) {
+          await clearTelegramStartGuard();
+        } else if (state === "authorizationStateClosed") {
+          await blockTelegramAutoStart();
+        }
         if (cancelled) return;
         setTelegramStarted(true);
         if (state) {
@@ -132,7 +180,11 @@ export default function HomeScreen() {
           if (state === "authorizationStateClosed") setTelegramStarted(false);
         }
       } catch {
-        if (!cancelled) setError("La session Telegram enregistrée n’a pas pu démarrer. Vérifie les paramètres de connexion.");
+        await blockTelegramAutoStart().catch(() => undefined);
+        if (!cancelled)
+          setError(
+            "La session Telegram enregistrée n’a pas pu démarrer. Vérifie les paramètres de connexion avant de réessayer.",
+          );
       }
     })();
     return () => {
@@ -219,9 +271,16 @@ export default function HomeScreen() {
     setBusy(true);
     setError("");
     try {
+      await SecureStore.setItemAsync(API_START_PENDING_KEY, "true");
       await SecureStore.setItemAsync(API_ID_KEY, apiId.trim());
       await SecureStore.setItemAsync(API_HASH_KEY, apiHash.trim());
+      await SecureStore.deleteItemAsync(API_START_BLOCKED_KEY);
       const state = await startTelegramClient(apiId.trim(), apiHash.trim());
+      if (state && STABLE_TELEGRAM_STATES.has(state)) {
+        await clearTelegramStartGuard();
+      } else if (state === "authorizationStateClosed") {
+        await blockTelegramAutoStart();
+      }
       setTelegramStarted(true);
       if (state) {
         setAuthState(state);
@@ -230,6 +289,7 @@ export default function HomeScreen() {
         if (state === "authorizationStateClosed") setTelegramStarted(false);
       }
     } catch (e) {
+      await blockTelegramAutoStart().catch(() => undefined);
       setError(errorMessage(e, "Impossible de démarrer TDLib."));
     } finally {
       setBusy(false);

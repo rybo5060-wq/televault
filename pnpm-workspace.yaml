@@ -1,0 +1,10 @@
+packages:
+  - .
+onlyBuiltDependencies:
+  - esbuild
+  - unrs-resolver
+allowBuilds:
+  esbuild: true
+  unrs-resolver: true
+patchedDependencies:
+  react-native-tdlib@2.4.0: patches/react-native-tdlib@2.4.0.patch

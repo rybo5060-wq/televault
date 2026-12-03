@@ -1,0 +1,349 @@
+diff --git a/android/src/main/java/com/reactnativetdlib/tdlibclient/TdLibModule.java b/android/src/main/java/com/reactnativetdlib/tdlibclient/TdLibModule.java
+index b401461..b9d1692 100644
+--- a/android/src/main/java/com/reactnativetdlib/tdlibclient/TdLibModule.java
++++ b/android/src/main/java/com/reactnativetdlib/tdlibclient/TdLibModule.java
+@@ -52,7 +52,7 @@ import androidx.annotation.NonNull;
+ 
+ public class TdLibModule extends ReactContextBaseJavaModule {
+     private static final String TAG = "TdLibModule";
+-    private Client client;
++    private volatile Client client;
+     private final Gson gson = TdLibJson.GSON;
+ 
+     private final ReactApplicationContext reactContext;
+@@ -196,16 +196,61 @@ public class TdLibModule extends ReactContextBaseJavaModule {
+ 
+     @ReactMethod
+     public void startTdLib(ReadableMap parameters, Promise promise) {
++        if (client != null) {
++            promise.resolve("TDLib already started");
++            return;
++        }
++        AtomicBoolean parametersQueued = new AtomicBoolean(false);
++        AtomicBoolean startPromiseSettled = new AtomicBoolean(false);
++        ExecutorService parametersExecutor = Executors.newSingleThreadExecutor(runnable -> {
++            Thread thread = new Thread(runnable, "tdlib-parameters");
++            thread.setDaemon(true);
++            return thread;
++        });
+         try {
+-            if (client != null) {
+-                promise.resolve("TDLib already started");
+-                return;
+-            }
+-
+             client = Client.create(
+                 new Client.ResultHandler() {
+                     @Override
+                     public void onResult(TdApi.Object object) {
++                        if (object instanceof TdApi.UpdateAuthorizationState) {
++                            TdApi.AuthorizationState state =
++                                ((TdApi.UpdateAuthorizationState) object).authorizationState;
++                            if (state instanceof TdApi.AuthorizationStateWaitTdlibParameters
++                                    && parametersQueued.compareAndSet(false, true)) {
++                                parametersExecutor.execute(() -> {
++                                    long waitedMs = 0;
++                                    while (client == null && waitedMs < 5000) {
++                                        try {
++                                            Thread.sleep(50);
++                                            waitedMs += 50;
++                                        } catch (InterruptedException e) {
++                                            Thread.currentThread().interrupt();
++                                            if (startPromiseSettled.compareAndSet(false, true)) {
++                                                promise.reject("TDLIB_START_INTERRUPTED", e.getMessage());
++                                            }
++                                            parametersExecutor.shutdown();
++                                            return;
++                                        }
++                                    }
++                                    if (client == null) {
++                                        if (startPromiseSettled.compareAndSet(false, true)) {
++                                            promise.reject("TDLIB_CLIENT_TIMEOUT", "TDLib client did not start.");
++                                        }
++                                    } else {
++                                        setTdLibParameters(parameters, promise, startPromiseSettled);
++                                    }
++                                    parametersExecutor.shutdown();
++                                });
++                            }
++                            if (state instanceof TdApi.AuthorizationStateClosed) {
++                                if (startPromiseSettled.compareAndSet(false, true)) {
++                                    promise.reject("TDLIB_CLIENT_CLOSED", "TDLib client closed before initialization completed.");
++                                }
++                                client = null;
++                                parametersQueued.set(false);
++                            }
++                        }
++
+                         WritableMap map = Arguments.createMap();
+                         String json = gson.toJson(object);
+ 
+@@ -222,16 +267,6 @@ public class TdLibModule extends ReactContextBaseJavaModule {
+                             .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
+                             .emit("tdlib-update", map);
+ 
+-                        // Tear down the client after TDLib fully closes so the next
+-                        // startTdLib creates a fresh one (logout/destroy path).
+-                        if (object instanceof TdApi.UpdateAuthorizationState) {
+-                            TdApi.AuthorizationState st =
+-                                ((TdApi.UpdateAuthorizationState) object).authorizationState;
+-                            if (st instanceof TdApi.AuthorizationStateClosed) {
+-                                client = null;
+-                            }
+-                        }
+-
+                         if (object instanceof TdApi.UpdateMessageInteractionInfo) {
+                             TdApi.UpdateMessageInteractionInfo interaction =
+                                     (TdApi.UpdateMessageInteractionInfo) object;
+@@ -245,15 +280,16 @@ public class TdLibModule extends ReactContextBaseJavaModule {
+                         }
+                     }
+                 },
+-                null,
+-                null
++                throwable -> Log.e(TAG, "TDLib update handler error", throwable),
++                throwable -> Log.e(TAG, "TDLib exception", throwable)
+             );
+ 
+-
+-            Client.execute(new TdApi.SetLogVerbosityLevel(5));
+-            setTdLibParameters(parameters, promise);
++            Client.execute(new TdApi.SetLogVerbosityLevel(1));
+         } catch (Exception e) {
+-            promise.reject("TDLIB_START_ERROR", e.getMessage());
++            parametersExecutor.shutdownNow();
++            if (startPromiseSettled.compareAndSet(false, true)) {
++                promise.reject("TDLIB_START_ERROR", e.getMessage());
++            }
+         }
+     }
+ 
+@@ -1681,12 +1717,22 @@ public void addComment(
+ 
+     // =================================== Helpers ========================================
+ 
+-    private void setTdLibParameters(ReadableMap parameters, Promise promise) {
++    private void setTdLibParameters(ReadableMap parameters, Promise promise, AtomicBoolean startPromiseSettled) {
+         try {
+             TdApi.SetTdlibParameters tdlibParameters = new TdApi.SetTdlibParameters();
+-            tdlibParameters.databaseDirectory = getReactApplicationContext().getFilesDir().getAbsolutePath() + "/tdlib";
++            File tdlibDirectory = new File(getReactApplicationContext().getFilesDir(), "tdlib");
++            File databaseDirectory = new File(tdlibDirectory, "db");
++            File filesDirectory = new File(tdlibDirectory, "files");
++            if ((!databaseDirectory.isDirectory() && !databaseDirectory.mkdirs())
++                    || (!filesDirectory.isDirectory() && !filesDirectory.mkdirs())) {
++                throw new IOException("Unable to create TDLib storage directories");
++            }
++            tdlibParameters.databaseDirectory = databaseDirectory.getAbsolutePath();
++            tdlibParameters.filesDirectory = filesDirectory.getAbsolutePath();
++            tdlibParameters.databaseEncryptionKey = parameters.hasKey("database_encryption_key") && !parameters.isNull("database_encryption_key") ? Base64.decode(parameters.getString("database_encryption_key"), Base64.DEFAULT) : new byte[0];
++            tdlibParameters.useChatInfoDatabase = true;
+             tdlibParameters.useMessageDatabase = true;
+-            tdlibParameters.useSecretChats = true;
++            tdlibParameters.useSecretChats = false;
+             tdlibParameters.apiId = parameters.getInt("api_id");
+             tdlibParameters.apiHash = parameters.getString("api_hash");
+             tdlibParameters.systemLanguageCode = parameters.hasKey("system_language_code")
+@@ -1710,15 +1756,21 @@ public void addComment(
+                 @Override
+                 public void onResult(TdApi.Object object) {
+                     if (object instanceof TdApi.Ok) {
+-                        promise.resolve("TDLib parameters set successfully");
++                        if (startPromiseSettled.compareAndSet(false, true)) {
++                            promise.resolve("TDLib parameters set successfully");
++                        }
+                     } else if (object instanceof TdApi.Error) {
+                         TdApi.Error error = (TdApi.Error) object;
+-                        promise.reject("TDLIB_PARAMS_ERROR", error.message);
++                        if (startPromiseSettled.compareAndSet(false, true)) {
++                            promise.reject("TDLIB_PARAMS_ERROR", error.message);
++                        }
+                     }
+                 }
+             });
+         } catch (Exception e) {
+-            promise.reject("TDLIB_PARAMS_EXCEPTION", e.getMessage());
++            if (startPromiseSettled.compareAndSet(false, true)) {
++                promise.reject("TDLIB_PARAMS_EXCEPTION", e.getMessage());
++            }
+         }
+     }
+ 
+diff --git a/index.d.ts b/index.d.ts
+index 13fdbe3..5bd7a5f 100644
+--- a/index.d.ts
++++ b/index.d.ts
+@@ -9,6 +9,7 @@ declare module "react-native-tdlib" {
+   export interface TdLibParameters {
+     api_id: number;
+     api_hash: string;
++    database_encryption_key?: string;
+     system_language_code?: string;
+     device_model?: string;
+     system_version?: string;
+diff --git a/ios/TdLibModule.mm b/ios/TdLibModule.mm
+index 922ac70..c5eada0 100644
+--- a/ios/TdLibModule.mm
++++ b/ios/TdLibModule.mm
+@@ -6,6 +6,11 @@
+ // Request timeout — reject promises that don't get a TDLib response.
+ static const NSTimeInterval kTdLibRequestTimeoutSeconds = 60.0;
+ 
++@interface TdLibModule ()
++- (void)sendPendingTdlibParameters;
++- (void)rejectPendingTdlibStart:(NSString *)code message:(NSString *)message;
++@end
++
+ @implementation TdLibModule {
+     void *_client;
+     NSLock *_clientLock;
+@@ -16,6 +21,10 @@ static const NSTimeInterval kTdLibRequestTimeoutSeconds = 60.0;
+     NSMutableDictionary<NSString *, NSDate *> *_pendingDeadlines;
+     NSLock *_promiseLock;
+     int _nextRequestId;
++    NSDictionary *_pendingTdlibParameters;
++    RCTPromiseResolveBlock _pendingStartResolve;
++    RCTPromiseRejectBlock _pendingStartReject;
++    BOOL _tdlibParametersQueued;
+ }
+ 
+ RCT_EXPORT_MODULE();
+@@ -138,7 +147,11 @@ RCT_EXPORT_MODULE();
+             if ([type isEqualToString:@"updateAuthorizationState"]) {
+                 NSDictionary *authState = responseDict[@"authorization_state"];
+                 NSString *innerType = authState[@"@type"];
++                if ([innerType isEqualToString:@"authorizationStateWaitTdlibParameters"]) {
++                    [self sendPendingTdlibParameters];
++                }
+                 if ([innerType isEqualToString:@"authorizationStateClosed"]) {
++                    [self rejectPendingTdlibStart:@"TDLIB_CLIENT_CLOSED" message:@"TDLib client closed before initialization completed."];
+                     self->_receiveLoopRunning = NO;
+                     [self->_clientLock lock];
+                     void *toDestroy = self->_client;
+@@ -208,6 +221,43 @@ RCT_EXPORT_MODULE();
+     return reqId;
+ }
+ 
++- (void)rejectPendingTdlibStart:(NSString *)code message:(NSString *)message {
++    RCTPromiseRejectBlock reject = nil;
++    @synchronized(self) {
++        if (_pendingTdlibParameters != nil) {
++            reject = _pendingStartReject;
++            _pendingTdlibParameters = nil;
++            _pendingStartResolve = nil;
++            _pendingStartReject = nil;
++            _tdlibParametersQueued = NO;
++        }
++    }
++    if (reject) reject(code, message, nil);
++}
++
++- (void)sendPendingTdlibParameters {
++    NSDictionary *params = nil;
++    RCTPromiseResolveBlock resolve = nil;
++    RCTPromiseRejectBlock reject = nil;
++    @synchronized(self) {
++        if (_pendingTdlibParameters == nil || _tdlibParametersQueued) return;
++        _tdlibParametersQueued = YES;
++        params = _pendingTdlibParameters;
++        resolve = _pendingStartResolve;
++        reject = _pendingStartReject;
++        _pendingTdlibParameters = nil;
++        _pendingStartResolve = nil;
++        _pendingStartReject = nil;
++    }
++    [self sendTdLibRequest:params resolve:^(id result) {
++        @synchronized(self) { self->_tdlibParametersQueued = NO; }
++        if (resolve) resolve(@"TDLib service started successfully");
++    } reject:^(NSString *code, NSString *message, NSError *error) {
++        @synchronized(self) { self->_tdlibParametersQueued = NO; }
++        if (reject) reject(code, message, error);
++    }];
++}
++
+ /**
+  * Send a TDLib request and resolve with the raw JSON response string.
+  */
+@@ -429,28 +479,26 @@ RCT_EXPORT_METHOD(startTdLib:(NSDictionary *)parameters
+                   resolve:(RCTPromiseResolveBlock)resolve
+                   rejecter:(RCTPromiseRejectBlock)reject) {
+     @try {
+-        [_clientLock lock];
+-        if (_client != NULL) {
+-            [_clientLock unlock];
+-            resolve(@"TDLib already started");
++        NSString *basePath = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0]
++                              stringByAppendingPathComponent:@"tdlib"];
++        NSString *dbPath = [basePath stringByAppendingPathComponent:@"db"];
++        NSString *filesPath = [basePath stringByAppendingPathComponent:@"files"];
++        NSFileManager *fileManager = [NSFileManager defaultManager];
++        NSError *directoryError = nil;
++        if (![fileManager createDirectoryAtPath:dbPath withIntermediateDirectories:YES attributes:nil error:&directoryError]
++            || ![fileManager createDirectoryAtPath:filesPath withIntermediateDirectories:YES attributes:nil error:&directoryError]) {
++            reject(@"TDLIB_STORAGE_ERROR", directoryError.localizedDescription ?: @"Unable to create TDLib storage directories", nil);
+             return;
+         }
+-        _client = td_json_client_create();
+-        void *c = _client;
+-        [_clientLock unlock];
+-
+-        td_json_client_send(c, "{\"@type\":\"setLogVerbosityLevel\",\"new_verbosity_level\":0}");
+-
+-        [self startReceiveLoop];
+-
+-        NSString *dbPath = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0]
+-                            stringByAppendingPathComponent:@"tdlib"];
+ 
+         NSDictionary *params = @{
+             @"@type": @"setTdlibParameters",
+             @"database_directory": dbPath,
++            @"files_directory": filesPath,
++            @"database_encryption_key": parameters[@"database_encryption_key"] ?: @"",
++            @"use_chat_info_database": @YES,
+             @"use_message_database": @YES,
+-            @"use_secret_chats": @YES,
++            @"use_secret_chats": @NO,
+             @"api_id": parameters[@"api_id"],
+             @"api_hash": parameters[@"api_hash"],
+             @"system_language_code": parameters[@"system_language_code"] ?: @"en",
+@@ -462,11 +510,36 @@ RCT_EXPORT_METHOD(startTdLib:(NSDictionary *)parameters
+             @"use_test_dc": @([parameters[@"use_test_dc"] boolValue])
+         };
+ 
+-        [self sendTdLibRequest:params resolve:^(id result) {
+-            resolve(@"TDLib service started successfully");
+-        } reject:reject];
++        [_clientLock lock];
++        if (_client != NULL) {
++            [_clientLock unlock];
++            resolve(@"TDLib already started");
++            return;
++        }
++        _client = td_json_client_create();
++        void *c = _client;
++        [_clientLock unlock];
++        if (c == NULL) {
++            reject(@"TDLIB_CREATE_ERROR", @"Unable to create TDLib client", nil);
++            return;
++        }
++
++        @synchronized(self) {
++            _pendingTdlibParameters = params;
++            _pendingStartResolve = resolve;
++            _pendingStartReject = reject;
++            _tdlibParametersQueued = NO;
++        }
++        td_json_client_send(c, "{\"@type\":\"setLogVerbosityLevel\",\"new_verbosity_level\":1}");
++        [self startReceiveLoop];
+     } @catch (NSException *exception) {
+-        reject(@"TDLIB_START_ERROR", exception.reason, nil);
++        BOOL hasPendingStart = NO;
++        @synchronized(self) { hasPendingStart = (_pendingTdlibParameters != nil); }
++        if (hasPendingStart) {
++            [self rejectPendingTdlibStart:@"TDLIB_START_ERROR" message:exception.reason ?: @"TDLib initialization failed"];
++        } else {
++            reject(@"TDLIB_START_ERROR", exception.reason, nil);
++        }
+     }
+ }
+ 
