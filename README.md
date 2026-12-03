@@ -28,7 +28,7 @@ La session et les données Telegram sont gérées par TDLib. Aucune clé de bot 
 
 ## Builds GitHub
 
-À chaque push sur `main` ou pull request, `.github/workflows/mobile-ci.yml` lance les vérifications, génère un APK Android de débogage et une app iOS Simulator non signée, puis conserve les artefacts 7 jours. Ces builds ne sont pas des livrables Store : un AAB/IPA distribuable exige les certificats, profils et secrets de signature du propriétaire. Les jobs GitHub Actions consomment le quota de minutes de l’espace privé.
+À chaque push sur `main` ou pull request, `.github/workflows/mobile-ci.yml` lance les vérifications, génère un APK Android autonome de test (bundle JavaScript intégré, installable sans Metro ni Expo Go) et une app iOS Simulator non signée, puis conserve les artefacts 7 jours. L’APK de test est signé avec la clé debug du projet et n’est pas un livrable Play Store : un AAB/IPA distribuable exige les certificats, profils et secrets de signature du propriétaire. Les jobs GitHub Actions consomment le quota de minutes de l’espace privé.
 
 ## Tests sur téléphone
 
