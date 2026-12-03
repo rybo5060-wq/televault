@@ -85,7 +85,7 @@ async function saveSecret(key: string, value: string) {
 }
 
 export default function HomeScreen() {
-  const [screen, setScreen] = useState<Screen>("telegram");
+  const [screen, setScreen] = useState<Screen>("welcome");
   const [code, setCode] = useState("");
   const [inputCode, setInputCode] = useState("");
   const [saved, setSaved] = useState(false);
@@ -138,10 +138,7 @@ export default function HomeScreen() {
   }, []);
 
   useEffect(() => {
-    if (Platform.OS === "web") {
-      setScreen("welcome");
-      return;
-    }
+    if (Platform.OS === "web") return;
     let cancelled = false;
     void (async () => {
       try {
